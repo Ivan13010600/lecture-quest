@@ -5,17 +5,13 @@ from ocr import read_uploaded_file
 from pii import contains_forbidden_docs, mask_pii
 from llm import generate_validated_quiz
 
-# --- Лимиты (FR-02 / FR-03) -------------------------------------------------
-MAX_FILE_SIZE = 10 * 1024 * 1024   # 10 МБ на один файл
-MAX_FILES = 12                     # сколько файлов можно загрузить за раз
-MIN_CHARS = 500                    # минимальный объём распознанного текста
-MAX_CHARS = 18000                  # максимальный объём распознанного текста
-# ---------------------------------------------------------------------------
+MAX_FILE_SIZE = 10 * 1024 * 1024
+MAX_FILES = 12
+MIN_CHARS = 500
+MAX_CHARS = 18000
 
-# Базовая конфигурация страницы
 st.set_page_config(page_title="Lecture Quest", page_icon="🎓", layout="wide")
 
-# Фирменный стиль интерфейса
 st.markdown("""
 <style>
     .stApp {
@@ -82,7 +78,6 @@ st.markdown("""
 </style>
 """, unsafe_allow_html=True)
 
-# Инициализация переменных сессии
 if "quiz_data" not in st.session_state:
     st.session_state.quiz_data = None
 if "quiz_submitted" not in st.session_state:
@@ -92,7 +87,6 @@ if "user_answers" not in st.session_state:
 
 
 def natural_key(name: str):
-    """Ключ «естественной» сортировки: IMG_2.jpg идёт раньше IMG_10.jpg."""
     return [int(part) if part.isdigit() else part.lower()
             for part in re.split(r"(\d+)", name)]
 
@@ -105,7 +99,6 @@ def human_size(num_bytes: int) -> str:
     return f"{num_bytes / (1024 * 1024):.1f} МБ"
 
 
-# Боковая панель
 with st.sidebar:
     st.markdown("### 🎓 Lecture Quest")
     st.caption("ИИ-генератор вопросов по учебным материалам")
@@ -114,7 +107,7 @@ with st.sidebar:
     q_count = st.slider("Количество вопросов:", min_value=10, max_value=20, value=10, step=1)
 
     st.markdown("---")
-    st.markdown("#### 🔒 Безопасность и правила")
+    st.markdown("#### 🛡️ Безопасность и правила")
     st.markdown(f"""
     - Форматы: **PDF, DOCX, TXT, PNG, JPG**
     - Можно загрузить **до {MAX_FILES} файлов сразу**
@@ -129,13 +122,11 @@ with st.sidebar:
         unsafe_allow_html=True
     )
 
-# Главный экран
 st.markdown("<div class='main-header'>Генератор вопросов для подготовки</div>", unsafe_allow_html=True)
 st.markdown(
     "<div class='sub-header'>Загрузите конспект, методичку или несколько фото страниц — из них будет собран один тест для самопроверки</div>",
     unsafe_allow_html=True)
 
-# 1. Загрузка файлов
 if st.session_state.quiz_data is None:
     st.markdown("<div class='card'>", unsafe_allow_html=True)
 
@@ -151,7 +142,6 @@ if st.session_state.quiz_data is None:
     )
     uploaded_files = sorted(uploaded_files or [], key=lambda f: natural_key(f.name))
 
-    # Список выбранных файлов
     if uploaded_files:
         total_bytes = sum(f.size for f in uploaded_files)
         st.markdown(
@@ -177,7 +167,6 @@ if st.session_state.quiz_data is None:
         elif len(uploaded_files) > MAX_FILES:
             st.error(f"Слишком много файлов: {len(uploaded_files)}. За один раз можно загрузить не более {MAX_FILES}.")
         else:
-            # Проверка размера каждого файла
             too_big = [f.name for f in uploaded_files if f.size > MAX_FILE_SIZE]
             if too_big:
                 st.error(
@@ -186,7 +175,6 @@ if st.session_state.quiz_data is None:
                 )
                 st.stop()
 
-            # --- 1/3: извлечение текста из всех файлов ---
             parts = []
             errors = []
             progress = st.progress(0.0, text="1/3 Извлечение и оптическое распознавание текста...")
@@ -200,7 +188,7 @@ if st.session_state.quiz_data is None:
                     file_bytes = f.getvalue()
                     text = read_uploaded_file(f.name, file_bytes)
                     if text and text.strip():
-                        parts.append(text.strip())
+                        parts.append((f.name, text.strip()))
                 except Exception as e:
                     errors.append(f"{f.name}: {e}")
 
@@ -215,7 +203,7 @@ if st.session_state.quiz_data is None:
                 )
                 st.stop()
 
-            raw_text = "\n\n".join(parts)
+            raw_text = "\n\n".join([t for _, t in parts])
             char_count = len(raw_text)
 
             if char_count < MIN_CHARS:
@@ -231,17 +219,32 @@ if st.session_state.quiz_data is None:
                 )
                 st.stop()
 
-            # --- 2/3: проверка конфиденциальности и маскирование ---
+            if len(parts) > 1:
+                st.warning(
+                    f"Загружено файлов: {len(parts)}. Вопросы будут сформированы по каждому файлу "
+                    "отдельно с указанием источника. Убедитесь, что все файлы по одной теме."
+                )
+
             with st.spinner("2/3 Проверка на конфиденциальность и маскирование ПДн..."):
                 if contains_forbidden_docs(raw_text):
                     st.error("Загрузка отменена: обнаружены признаки паспорта или медицинских документов (FR-04).")
                     st.stop()
-                safe_text = mask_pii(raw_text)
 
-            # --- 3/3: генерация вопросов ---
             with st.spinner("3/3 DeepSeek AI формирует вопросы и сопоставляет цитаты..."):
                 try:
-                    questions = generate_validated_quiz(safe_text, target_count=q_count)
+                    questions = []
+                    total_len = char_count
+                    for fname, ftext in parts:
+                        safe_part = mask_pii(ftext)
+                        n = max(5, round(q_count * len(ftext) / total_len))
+                        qs = generate_validated_quiz(safe_part, target_count=n)
+                        for q in qs:
+                            q["source"] = fname
+                        questions.extend(qs)
+
+                    for idx, q in enumerate(questions, start=1):
+                        q["id"] = idx
+
                     if len(questions) < 5:
                         st.error(
                             "Не удалось сформировать достаточное количество вопросов с подтверждёнными цитатами. "
@@ -255,7 +258,6 @@ if st.session_state.quiz_data is None:
                 except Exception as e:
                     st.error(f"Ошибка генерации теста: {e}")
 
-# 2. Прохождение теста
 else:
     questions = st.session_state.quiz_data
 
@@ -265,6 +267,8 @@ else:
         with st.form("quiz_form"):
             for q in questions:
                 st.markdown(f"**Вопрос {q['id']}:** {q['question']}")
+                if q.get("source"):
+                    st.markdown(f"*📄 Источник: {q['source']}*")
                 chosen = st.radio(
                     f"Варианты к вопросу {q['id']}:",
                     options=q["options"],
@@ -279,7 +283,6 @@ else:
                 st.session_state.quiz_submitted = True
                 st.rerun()
 
-    # 3. Результаты теста и разбор ошибок
     else:
         score = 0
         mistakes = []
@@ -302,16 +305,16 @@ else:
         """, unsafe_allow_html=True)
 
         if mistakes:
-            st.markdown("### 🔍 Подробный разбор допущенных ошибок:")
+            st.markdown("### 📝 Подробный разбор допущенных ошибок:")
             for m in mistakes:
                 with st.expander(f"Вопрос #{m['id']}: {m['question']}", expanded=True):
+                    if m.get("source"):
+                        st.write(f"📄 **Источник:** {m['source']}")
                     st.write(f"❌ **Ваш ответ:** {st.session_state.user_answers.get(m['id'])}")
                     st.write(f"✅ **Правильный ответ:** {m['correct_answer']}")
 
                     st.markdown("**Подтверждающая цитата из первоисточника:**")
                     st.markdown(f"<div class='quote-box'>«{m['quote']}»</div>", unsafe_allow_html=True)
-
-                    col1, col2 = st.columns([3, 1])
 
         else:
             st.balloons()
@@ -324,7 +327,6 @@ else:
             st.session_state.user_answers = {}
             st.rerun()
 
-# Предупреждение об ИИ (FR-11, CON-03)
 st.markdown(
     "<div class='disclaimer'>⚠️ Внимание: вопросы и цитаты сгенерированы искусственным интеллектом DeepSeek и могут содержать неточности. Всегда сверяйтесь с официальными учебниками.</div>",
     unsafe_allow_html=True

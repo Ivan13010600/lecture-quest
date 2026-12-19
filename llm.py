@@ -8,11 +8,12 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+
 def get_api_key() -> str:
-    """Получение ключа: сначала из secrets Streamlit Cloud, затем из локального .env."""
     if hasattr(st, "secrets") and "DEEPSEEK_API_KEY" in st.secrets:
         return st.secrets["DEEPSEEK_API_KEY"]
     return os.getenv("DEEPSEEK_API_KEY", "")
+
 
 def get_client() -> OpenAI:
     api_key = get_api_key()
@@ -20,13 +21,25 @@ def get_client() -> OpenAI:
         raise ValueError("DEEPSEEK_API_KEY не задан! Задайте его в .env или в панели Streamlit Secrets.")
     return OpenAI(api_key=api_key, base_url="https://api.deepseek.com")
 
+
 def _normalize_text(text: str) -> str:
-    """Нормализация пробелов и регистра для надёжной сверки цитаты."""
     return re.sub(r"\s+", " ", text).strip().lower()
 
+
 def is_quote_in_text(quote: str, source_text: str) -> bool:
-    """Проверка FR-07: точная цитата обязательно должна быть в тексте источника."""
+    # FR-07: точная цитата обязательно должна быть в тексте источника
     return _normalize_text(quote) in _normalize_text(source_text)
+
+
+def _answer_in_quote(answer: str, quote: str) -> bool:
+    a = _normalize_text(answer)
+    q = _normalize_text(quote)
+    if not a:
+        return False
+    if len(a) <= 4:
+        return bool(re.search(r"\b" + re.escape(a) + r"\b", q))
+    return a in q or any(w in q for w in a.split() if len(w) > 4)
+
 
 SYSTEM_PROMPT = """Ты — академический эксперт по созданию тестов для самопроверки студентов. Твоя задача — составить качественный тест с единственным правильным ответом на основе предоставленного учебного материала.
 
@@ -57,6 +70,7 @@ SYSTEM_PROMPT = """Ты — академический эксперт по со�
 Никакого пояснительного текста, комментариев или markdown-разметки вокруг JSON — только чистый JSON.
 """
 
+
 def generate_questions_raw(client: OpenAI, text: str, count: int) -> list:
     user_prompt = f"Сгенерируй ровно {count} тестовых вопросов по следующему учебному материалу:\n\n{text}"
     response = client.chat.completions.create(
@@ -72,24 +86,22 @@ def generate_questions_raw(client: OpenAI, text: str, count: int) -> list:
     data = json.loads(content)
     return data.get("questions", [])
 
+
 def generate_validated_quiz(text: str, target_count: int = 10) -> list:
-    """Генерация вопросов, отбор с точными цитатами и перемешивание вариантов."""
     client = get_client()
     raw_questions = generate_questions_raw(client, text, target_count)
 
     valid_questions = []
     for q in raw_questions:
         quote = q.get("quote", "")
-        # Проверка FR-07 (дословная цитата)
         if quote and is_quote_in_text(quote, text):
             opts = q.get("options", [])
             correct = q.get("correct_answer", "")
-            if correct in opts and len(opts) == 4:
+            if correct in opts and len(opts) == 4 and _answer_in_quote(correct, quote):
                 random.shuffle(opts)
                 q["options"] = opts
                 valid_questions.append(q)
 
-    # Если после валидации осталось мало вопросов, делаем 1 дозапрос (FR-016)
     if len(valid_questions) < 10 and len(valid_questions) < target_count:
         needed = target_count - len(valid_questions)
         try:
@@ -99,7 +111,7 @@ def generate_validated_quiz(text: str, target_count: int = 10) -> list:
                 if quote and is_quote_in_text(quote, text):
                     opts = q.get("options", [])
                     correct = q.get("correct_answer", "")
-                    if correct in opts and len(opts) == 4:
+                    if correct in opts and len(opts) == 4 and _answer_in_quote(correct, quote):
                         random.shuffle(opts)
                         q["options"] = opts
                         valid_questions.append(q)

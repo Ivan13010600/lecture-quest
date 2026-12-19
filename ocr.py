@@ -8,7 +8,6 @@ from PIL import Image
 import pdfplumber
 import docx
 
-# Автоматический выбор пути Tesseract под Windows или Linux
 tess_env = os.getenv("TESSERACT_CMD")
 if tess_env and os.path.exists(tess_env):
     pytesseract.pytesseract.tesseract_cmd = tess_env
@@ -21,7 +20,6 @@ else:
 
 
 def preprocess_image_for_ocr(image_bytes: bytes) -> np.ndarray:
-    """Улучшение читаемости: оттенки серого, удаление шумов, адаптивный порог."""
     file_bytes = np.frombuffer(image_bytes, np.uint8)
     image = cv2.imdecode(file_bytes, cv2.IMREAD_COLOR)
     if image is None:
@@ -36,7 +34,6 @@ def preprocess_image_for_ocr(image_bytes: bytes) -> np.ndarray:
 
 
 def extract_from_image(image_bytes: bytes) -> str:
-    """Оптическое распознавание символов с изображения (русский + английский)."""
     processed_img = preprocess_image_for_ocr(image_bytes)
     custom_config = r"--oem 3 --psm 6"
     text = pytesseract.image_to_string(processed_img, lang="rus+eng", config=custom_config)
@@ -44,7 +41,6 @@ def extract_from_image(image_bytes: bytes) -> str:
 
 
 def extract_from_pdf(file_bytes: bytes) -> str:
-    """Извлечение текста из PDF (цифровой слой или OCR при наличии только сканов)."""
     text_parts = []
     with pdfplumber.open(io.BytesIO(file_bytes)) as pdf:
         for page in pdf.pages:
@@ -61,13 +57,15 @@ def extract_from_pdf(file_bytes: bytes) -> str:
 
 
 def extract_from_docx(file_bytes: bytes) -> str:
-    """Чтение текста из документов формата Microsoft Word."""
     doc = docx.Document(io.BytesIO(file_bytes))
-    return "\n".join([p.text for p in doc.paragraphs if p.text.strip()]).strip()
+    parts = [p.text for p in doc.paragraphs if p.text.strip()]
+    for table in doc.tables:
+        for row in table.rows:
+            parts.append(" | ".join([cell.text.strip() for cell in row.cells]))
+    return "\n".join(parts).strip()
 
 
 def extract_from_txt(file_bytes: bytes) -> str:
-    """Чтение текстовых файлов с автоопределением кодировки (UTF-8 / CP1251)."""
     try:
         return file_bytes.decode("utf-8").strip()
     except UnicodeDecodeError:
@@ -75,7 +73,6 @@ def extract_from_txt(file_bytes: bytes) -> str:
 
 
 def read_uploaded_file(filename: str, file_bytes: bytes) -> str:
-    """Определение формата файла и вызов соответствующего экстрактора."""
     ext = filename.lower().split(".")[-1]
     if ext == "txt":
         return extract_from_txt(file_bytes)
